@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Client 1</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        .header {
+            background: #16213e;
+            padding: 1rem;
+            border-bottom: 2px solid #0f3460;
+        }
+        .header h1 {
+            color: #e94560;
+            font-size: 1.5rem;
+        }
+        .header .status {
+            font-size: 0.875rem;
+            color: #888;
+            margin-top: 0.25rem;
+        }
+        .header .status.connected {
+            color: #4ade80;
+        }
+        .chat-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            max-width: 800px;
+            margin: 0 auto;
+            width: 100%;
+            padding: 1rem;
+        }
+        .messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 1rem;
+            background: #16213e;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+        }
+        .message {
+            margin-bottom: 1rem;
+            padding: 0.75rem 1rem;
+            border-radius: 8px;
+            max-width: 80%;
+        }
+        .message.sent {
+            background: #e94560;
+            margin-left: auto;
+        }
+        .message.received {
+            background: #0f3460;
+        }
+        .message .sender {
+            font-size: 0.75rem;
+            color: rgba(255,255,255,0.7);
+            margin-bottom: 0.25rem;
+        }
+        .message .content {
+            word-wrap: break-word;
+        }
+        .message .time {
+            font-size: 0.7rem;
+            color: rgba(255,255,255,0.5);
+            margin-top: 0.25rem;
+            text-align: right;
+        }
+        .typing-indicator {
+            height: 24px;
+            padding: 0 1rem;
+            color: #888;
+            font-style: italic;
+            font-size: 0.875rem;
+        }
+        .input-area {
+            display: flex;
+            gap: 0.5rem;
+        }
+        .input-area input {
+            flex: 1;
+            padding: 1rem;
+            border: none;
+            border-radius: 8px;
+            background: #16213e;
+            color: #eee;
+            font-size: 1rem;
+        }
+        .input-area input:focus {
+            outline: 2px solid #e94560;
+        }
+        .input-area button {
+            padding: 1rem 2rem;
+            border: none;
+            border-radius: 8px;
+            background: #e94560;
+            color: white;
+            font-size: 1rem;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .input-area button:hover {
+            background: #c73e54;
+        }
+        .input-area button:disabled {
+            background: #555;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Client 1 (User A)</h1>
+        <div class="status" id="status">Connecting...</div>
+    </div>
+
+    <div class="chat-container">
+        <div class="messages" id="messages"></div>
+        <div class="typing-indicator" id="typing"></div>
+        <div class="input-area">
+            <input type="text" id="messageInput" placeholder="Type a message..." autocomplete="off">
+            <button id="sendBtn">Send</button>
+        </div>
+    </div>
+
+    <script>
+        const CLIENT_ID = 'user-a';
+        const CHANNEL_ID = 'general';
+        const API_BASE = '';
+
+        let isPolling = false;
+        let typingTimeout = null;
+        let isTyping = false;
+
+        const messagesEl = document.getElementById('messages');
+        const typingEl = document.getElementById('typing');
+        const messageInput = document.getElementById('messageInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const statusEl = document.getElementById('status');
+
+        // Register client and start polling
+        async function init() {
+            try {
+                await fetch(`${API_BASE}/api/register`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channel_id: CHANNEL_ID, client_id: CLIENT_ID })
+                });
+
+                statusEl.textContent = 'Connected';
+                statusEl.classList.add('connected');
+
+                // Load existing messages
+                await loadMessages();
+
+                // Start long polling
+                startPolling();
+            } catch (err) {
+                statusEl.textContent = 'Connection failed';
+                console.error('Init error:', err);
+            }
+        }
+
+        async function loadMessages() {
+            try {
+                const res = await fetch(`${API_BASE}/api/messages?channel_id=${CHANNEL_ID}`);
+                const messages = await res.json();
+
+                messagesEl.innerHTML = '';
+                messages.forEach(msg => addMessageToUI(msg));
+                scrollToBottom();
+            } catch (err) {
+                console.error('Load messages error:', err);
+            }
+        }
+
+        async function startPolling() {
+            if (isPolling) return;
+            isPolling = true;
+
+            while (isPolling) {
+                try {
+                    const res = await fetch(`${API_BASE}/api/poll?channel_id=${CHANNEL_ID}&client_id=${CLIENT_ID}`);
+                    const data = await res.json();
+
+                    if (data.events && data.events.length > 0) {
+                        data.events.forEach(handleEvent);
+                    }
+                } catch (err) {
+                    console.error('Poll error:', err);
+                    await new Promise(r => setTimeout(r, 1000));
+                }
+            }
+        }
+
+        function handleEvent(event) {
+            switch (event.type) {
+                case 'message':
+                    addMessageToUI(event.payload);
+                    scrollToBottom();
+                    break;
+                case 'typing_start':
+                    typingEl.textContent = `${event.sender_id} is typing...`;
+                    break;
+                case 'typing_end':
+                    typingEl.textContent = '';
+                    break;
+            }
+        }
+
+        function addMessageToUI(msg) {
+            const div = document.createElement('div');
+            div.className = `message ${msg.sender_id === CLIENT_ID ? 'sent' : 'received'}`;
+
+            const time = new Date(msg.timestamp).toLocaleTimeString();
+            div.innerHTML = `
+                <div class="sender">${msg.sender_id}</div>
+                <div class="content">${escapeHtml(msg.content)}</div>
+                <div class="time">${time}</div>
+            `;
+
+            messagesEl.appendChild(div);
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function scrollToBottom() {
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        async function sendMessage() {
+            const content = messageInput.value.trim();
+            if (!content) return;
+
+            sendBtn.disabled = true;
+            messageInput.value = '';
+
+            try {
+                const res = await fetch(`${API_BASE}/api/messages`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        channel_id: CHANNEL_ID,
+                        sender_id: CLIENT_ID,
+                        content: content
+                    })
+                });
+
+                const msg = await res.json();
+                addMessageToUI(msg);
+                scrollToBottom();
+
+                // Send typing end
+                sendTypingEvent(false);
+            } catch (err) {
+                console.error('Send error:', err);
+                messageInput.value = content;
+            } finally {
+                sendBtn.disabled = false;
+            }
+        }
+
+        async function sendTypingEvent(typing) {
+            if (isTyping === typing) return;
+            isTyping = typing;
+
+            try {
+                await fetch(`${API_BASE}/api/typing`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        channel_id: CHANNEL_ID,
+                        sender_id: CLIENT_ID,
+                        is_typing: typing
+                    })
+                });
+            } catch (err) {
+                console.error('Typing event error:', err);
+            }
+        }
+
+        // Event listeners
+        sendBtn.addEventListener('click', sendMessage);
+
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+
+        messageInput.addEventListener('input', () => {
+            sendTypingEvent(true);
+
+            clearTimeout(typingTimeout);
+            typingTimeout = setTimeout(() => {
+                sendTypingEvent(false);
+            }, 2000);
+        });
+
+        // Initialize
+        init();
+    </script>
+</body>
+</html>
